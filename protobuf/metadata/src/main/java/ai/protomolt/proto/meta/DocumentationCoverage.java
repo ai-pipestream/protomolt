@@ -2,9 +2,11 @@ package ai.protomolt.proto.meta;
 
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.EnumDescriptor;
+import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.function.Predicate;
 
 /**
  * Counts nonblank meta.v1 descriptions on declarations owned by a single schema file.
@@ -38,6 +40,20 @@ public record DocumentationCoverage(int messages, int documentedMessages,
      * @return separate totals for messages, fields and enum values
      */
     public static DocumentationCoverage measure(FileDescriptor file) {
+        return measure(file, option -> true);
+    }
+
+    /**
+     * Measures coverage in a schema that may assign these extension numbers to other options.
+     *
+     * @param file schema file to inspect
+     * @param declared checks each metadata extension against the active schema's declarations
+     * @return declaration counts with credit only for descriptions from declared metadata options
+     */
+    public static DocumentationCoverage measure(FileDescriptor file, Predicate<FieldDescriptor> declared) {
+        boolean messageOption = declared.test(MetadataProto.message.getDescriptor());
+        boolean fieldOption = declared.test(MetadataProto.field.getDescriptor());
+        boolean enumOption = declared.test(DocumentationProto.enumValue.getDescriptor());
         var pending = new ArrayDeque<Descriptor>(file.getMessageTypes());
         var enums = new ArrayList<EnumDescriptor>(file.getEnumTypes());
         int messages = 0;
@@ -50,14 +66,16 @@ public record DocumentationCoverage(int messages, int documentedMessages,
                 continue;
             }
             messages++;
-            if (DescriptorMetadata.message(message).filter(meta -> !meta.getDescription().isBlank()).isPresent()) {
+            if (messageOption && DescriptorMetadata.message(message)
+                    .filter(meta -> !meta.getDescription().isBlank()).isPresent()) {
                 documentedMessages++;
             }
             pending.addAll(message.getNestedTypes());
             enums.addAll(message.getEnumTypes());
             for (var field : message.getFields()) {
                 fields++;
-                if (DescriptorMetadata.field(field).filter(meta -> !meta.getDescription().isBlank()).isPresent()) {
+                if (fieldOption && DescriptorMetadata.field(field)
+                        .filter(meta -> !meta.getDescription().isBlank()).isPresent()) {
                     documentedFields++;
                 }
             }
@@ -67,7 +85,8 @@ public record DocumentationCoverage(int messages, int documentedMessages,
         for (var type : enums) {
             for (var value : type.getValues()) {
                 values++;
-                if (DescriptorMetadata.enumValue(value).filter(meta -> !meta.getDescription().isBlank()).isPresent()) {
+                if (enumOption && DescriptorMetadata.enumValue(value)
+                        .filter(meta -> !meta.getDescription().isBlank()).isPresent()) {
                     documentedValues++;
                 }
             }

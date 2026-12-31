@@ -11,6 +11,7 @@ import ai.protomolt.proto.registry.RegistrationSupport;
 import ai.protomolt.proto.registry.RegistryStoreException;
 import ai.protomolt.proto.registry.SchemaContents;
 import ai.protomolt.proto.registry.SchemaReference;
+import ai.protomolt.proto.registry.SchemaVersionView;
 import ai.protomolt.proto.registry.SelectiveRegistryFederation;
 import ai.protomolt.proto.registry.StoreFederationPeer;
 import ai.protomolt.proto.registry.StoredSchema;
@@ -230,7 +231,8 @@ final class RegistryGitSelectiveSync {
      * accumulates path-level Git tree changes for selected subjects without disturbing any
      * unselected paths on the remote tree.
      */
-    private static final class RemoteStagingPeer implements FederationPeer {
+    private static final class RemoteStagingPeer implements FederationPeer, SchemaVersionView {
+        private final Map<String, TreeMap<Integer, StoredSchema>> stagedVersions = new HashMap<>();
         private final String target;
         private final RemoteSnapshot snapshot;
         private final ObjectMapper json;
@@ -271,6 +273,22 @@ final class RegistryGitSelectiveSync {
         }
 
         @Override
+        public Optional<StoredSchema> version(String subject, int version) {
+            var staged = stagedVersions.get(subject);
+            if (staged != null && staged.containsKey(version)) {
+                return Optional.of(staged.get(version));
+            }
+            return snapshot.index().version(subject, version);
+        }
+
+        @Override
+        public Optional<StoredSchema> latest(String subject) {
+            var staged = stagedVersions.get(subject);
+            return staged == null ? snapshot.index().latest(subject)
+                    : Optional.of(staged.lastEntry().getValue());
+        }
+
+        @Override
         public List<FederatedVersion> history(String subject) {
             RegistrationSupport.requireSubject(subject);
             List<FederatedVersion> staged = workingHistories.get(subject);
@@ -302,6 +320,7 @@ final class RegistryGitSelectiveSync {
                 }
             }
             List<SchemaReference> schemaRefs = parseSchemaReferences(subject, references);
+            var score = RegistrationSupport.scoreText(this, subject, schemaText, schemaRefs);
             int versionNum = current.size() + 1;
             int globalId = nextGlobalId++;
             StoredSchema stored = new StoredSchema(
@@ -310,7 +329,7 @@ final class RegistryGitSelectiveSync {
                     globalId,
                     schemaText,
                     schemaRefs,
-                    SchemaContents.contentHash(schemaText, schemaRefs));
+                    SchemaContents.contentHash(schemaText, schemaRefs), Optional.of(score));
             stageVersionFiles(subject, stored, null);
             current.add(new FederatedVersion(
                     subject, Integer.toString(versionNum), schemaText, references, null));
@@ -349,6 +368,7 @@ final class RegistryGitSelectiveSync {
             BinaryDescriptorValidator.ValidatedDescriptorSet validated =
                     BinaryDescriptorValidator.validate(
                             subject, artifact.descriptorSet(), artifact.entryFile());
+            var score = RegistrationSupport.scoreBinary(this, subject, validated);
             int versionNum = current.size() + 1;
             int globalId = nextGlobalId++;
             StoredSchema stored = new StoredSchema(
@@ -357,7 +377,7 @@ final class RegistryGitSelectiveSync {
                     globalId,
                     validated.entrySchemaText(),
                     List.of(),
-                    artifact.descriptorSha256());
+                    artifact.descriptorSha256(), Optional.of(score));
             RegistryMetadata.BinaryArtifactRef ref = new RegistryMetadata.BinaryArtifactRef(
                     artifact.entryFile(),
                     artifact.descriptorSha256(),
@@ -443,6 +463,7 @@ final class RegistryGitSelectiveSync {
                 String subject,
                 StoredSchema stored,
                 RegistryMetadata.BinaryArtifactRef binaryRef) {
+            stagedVersions.computeIfAbsent(subject, ignored -> new TreeMap<>()).put(stored.version(), stored);
             String dir = snapshot.layout().subjectDir(subject);
             stagedChanges.put(
                     dir + "/v" + stored.version() + ".proto",

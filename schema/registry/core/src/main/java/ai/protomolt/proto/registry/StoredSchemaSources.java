@@ -55,6 +55,12 @@ public final class StoredSchemaSources {
     public static Resolved resolve(SchemaRegistryStore store, String subject, String schemaText,
                                    List<SchemaReference> references)
             throws ReferenceNotFoundException {
+        return resolveText(store, subject, schemaText, references);
+    }
+
+    /** Includes staged versions when the destination has yet to commit a federation batch. */
+    static Resolved resolveText(SchemaVersionView store, String subject, String schemaText,
+                                List<SchemaReference> references) throws ReferenceNotFoundException {
         Map<String, String> files = new LinkedHashMap<>();
         collect(store, references, files, new HashSet<>());
         String rootPath = rootFileName(subject, files);
@@ -64,7 +70,7 @@ public final class StoredSchemaSources {
         return new Resolved(rootPath, sources.build());
     }
 
-    private static void collect(SchemaRegistryStore store, List<SchemaReference> references,
+    private static void collect(SchemaVersionView store, List<SchemaReference> references,
                                 Map<String, String> files, Set<String> visited)
             throws ReferenceNotFoundException {
         for (SchemaReference reference : references) {

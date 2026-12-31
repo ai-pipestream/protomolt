@@ -207,6 +207,7 @@ public final class InMemorySchemaRegistryStore implements SchemaRegistryStore {
             RegistrationSupport.enforceDescriptorWriteGate(
                     writeGate, this, request.subject(), history, validated);
 
+            var score = RegistrationSupport.scoreBinary(this, request.subject(), validated);
             Subject state = subjects.computeIfAbsent(request.subject(), name -> new Subject());
             int version = state.versions.size() + 1;
             StoredSchema stored = new StoredSchema(
@@ -215,7 +216,7 @@ public final class InMemorySchemaRegistryStore implements SchemaRegistryStore {
                     nextGlobalId++,
                     validated.entrySchemaText(),
                     List.of(),
-                    artifact.descriptorSha256());
+                    artifact.descriptorSha256(), Optional.of(score));
             descriptorSets.putIfAbsent(artifact.descriptorSha256(), artifact.descriptorSet());
             state.versions.add(stored);
             state.artifacts.put(
@@ -343,11 +344,11 @@ public final class InMemorySchemaRegistryStore implements SchemaRegistryStore {
             }
             List<StoredSchema> history = RegistrationSupport.history(this, subject);
             RegistrationSupport.enforceWriteGate(writeGate, this, subject, history, schemaText, refs);
-            RegistrationSupport.compileCandidate(this, subject, schemaText, refs);
+            var score = RegistrationSupport.scoreText(this, subject, schemaText, refs);
 
             Subject state = subjects.computeIfAbsent(subject, name -> new Subject());
             StoredSchema stored = new StoredSchema(subject, state.versions.size() + 1, nextGlobalId++,
-                    schemaText, refs, SchemaContents.contentHash(schemaText, refs));
+                    schemaText, refs, SchemaContents.contentHash(schemaText, refs), Optional.of(score));
             state.versions.add(stored);
             byGlobalId.put(stored.globalId(), stored);
             return stored;

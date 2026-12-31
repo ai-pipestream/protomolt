@@ -143,12 +143,16 @@ class BranchPerScopeWorkflowTest {
                     import "b.proto";
                     message Receipt { scoped.orders.v1.Order order = 1; }
                     """, List.of(new SchemaReference("b.proto", "b.proto", 1)));
+            assertThat(team.latest("a.proto").orElseThrow().documentationScore().orElseThrow().reusedBy())
+                    .isOne();
             var request = ScopePromotionRequest.selectedSubjects("team-a", List.of("a.proto"));
             var before = store.repository().resolve(Constants.HEAD);
             var promoted = store.promoteScope(request);
             assertThat(promoted.promoted()).extracting(v -> v.subject() + ":" + v.scopeVersion())
                     .containsExactly("a.proto:1", "b.proto:1", "a.proto:2");
             assertThat(store.repository().resolve("HEAD^")).isEqualTo(before);
+            assertThat(store.latest("a.proto").orElseThrow().documentationScore().orElseThrow().reusedBy())
+                    .isOne();
             assertThat(store.version("a.proto", 2).orElseThrow().references())
                     .containsExactly(new SchemaReference("b.proto", "b.proto", 1));
             assertThat(store.version("b.proto", 1).orElseThrow().references())

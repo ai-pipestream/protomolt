@@ -314,11 +314,11 @@ public final class GitSchemaRegistryStore
             }
             List<StoredSchema> history = RegistrationSupport.history(view, subject);
             RegistrationSupport.enforceWriteGate(writeGate, view, subject, history, schemaText, refs);
-            RegistrationSupport.compileCandidate(view, subject, schemaText, refs);
+            var score = RegistrationSupport.scoreText(view, subject, schemaText, refs);
 
             int version = history.isEmpty() ? 1 : history.getLast().version() + 1;
             StoredSchema stored = new StoredSchema(subject, version, fresh.nextGlobalId(),
-                    schemaText, refs, SchemaContents.contentHash(schemaText, refs));
+                    schemaText, refs, SchemaContents.contentHash(schemaText, refs), Optional.of(score));
 
             String subjectDir = layout.subjectDir(subject);
             String protoPath = subjectDir + "/v" + version + ".proto";

@@ -426,6 +426,7 @@ final class RegistryScopes {
             RegistrationSupport.enforceDescriptorWriteGate(
                     effectiveGate, this, subject, history, validated);
 
+            var score = RegistrationSupport.scoreBinary(this, subject, validated);
             int targetVersion = history.size() + 1;
             int globalId = nextGlobalId++;
             StoredSchema stored = new StoredSchema(
@@ -434,7 +435,7 @@ final class RegistryScopes {
                     globalId,
                     validated.entrySchemaText(),
                     List.of(),
-                    ref.descriptorSha256());
+                    ref.descriptorSha256(), Optional.of(score));
             histories.computeIfAbsent(subject, ignored -> new ArrayList<>()).add(stored);
             schemasByGlobalId.put(globalId, stored);
             binaryRefs.put(new VersionKey(subject, targetVersion), ref);
@@ -462,7 +463,7 @@ final class RegistryScopes {
                     histories.getOrDefault(subject, List.of()));
             RegistrationSupport.enforceWriteGate(
                     effectiveGate, this, subject, history, sourceSchema.schemaText(), remapped);
-            RegistrationSupport.compileCandidate(
+            var score = RegistrationSupport.scoreText(
                     this, subject, sourceSchema.schemaText(), remapped);
 
             int targetVersion = history.size() + 1;
@@ -473,7 +474,7 @@ final class RegistryScopes {
                     globalId,
                     sourceSchema.schemaText(),
                     remapped,
-                    SchemaContents.contentHash(sourceSchema.schemaText(), remapped));
+                    SchemaContents.contentHash(sourceSchema.schemaText(), remapped), Optional.of(score));
             histories.computeIfAbsent(subject, ignored -> new ArrayList<>()).add(stored);
             schemasByGlobalId.put(globalId, stored);
             stageSubjectVersion(subject, stored, null);

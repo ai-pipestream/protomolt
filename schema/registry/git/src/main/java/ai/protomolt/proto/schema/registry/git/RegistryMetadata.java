@@ -3,6 +3,7 @@ package ai.protomolt.proto.schema.registry.git;
 import ai.protomolt.proto.registry.CompatibilityModes;
 import ai.protomolt.proto.registry.DescriptorRegistrationResult;
 import ai.protomolt.proto.registry.DescriptorSetArtifacts;
+import ai.protomolt.proto.registry.DocumentationScore;
 import ai.protomolt.proto.registry.RegistryStoreException;
 import ai.protomolt.proto.registry.SchemaReference;
 import ai.protomolt.proto.registry.StoredSchema;
@@ -78,6 +79,14 @@ final class RegistryMetadata {
         ObjectNode node = json.createObjectNode()
                 .put("globalId", stored.globalId())
                 .put("contentHash", stored.contentHash());
+        stored.documentationScore().ifPresent(score -> node.putObject("documentationScore")
+                .put("documented", score.documented())
+                .put("eligible", score.eligible())
+                .put("owner", score.owner())
+                .put("license", score.license())
+                .put("versionNotes", score.versionNotes())
+                .put("reusedBy", score.reusedBy())
+                .put("total", score.total()));
         ArrayNode array = node.putArray("references");
         for (SchemaReference reference : stored.references()) {
             array.addObject()
@@ -169,7 +178,43 @@ final class RegistryMetadata {
     static StoredSchema storedSchema(String subject, int version, String schemaText, JsonNode meta) {
         return new StoredSchema(subject, version,
                 meta.path("globalId").asInt(), schemaText, referencesOf(meta),
-                meta.path("contentHash").asText());
+                meta.path("contentHash").asText(), readScore(meta, subject, version));
+    }
+
+    private static Optional<DocumentationScore> readScore(JsonNode meta, String subject, int version) {
+        JsonNode node = meta.get("documentationScore");
+        if (node == null) {
+            return Optional.empty();
+        }
+        try {
+            var score = new DocumentationScore(
+                    scoreCount(node, "documented"), scoreCount(node, "eligible"),
+                    scoreFlag(node, "owner"), scoreFlag(node, "license"),
+                    scoreFlag(node, "versionNotes"), scoreCount(node, "reusedBy"));
+            if (scoreCount(node, "total") != score.total()) {
+                throw new IllegalArgumentException("Score total disagrees with its breakdown");
+            }
+            return Optional.of(score);
+        } catch (IllegalArgumentException e) {
+            throw new RegistryStoreException(
+                    "Invalid documentation score for " + subject + " version " + version, e);
+        }
+    }
+
+    private static int scoreCount(JsonNode node, String name) {
+        var value = node.path(name);
+        if (!value.isIntegralNumber() || !value.canConvertToInt()) {
+            throw new IllegalArgumentException("Expected integer for " + name);
+        }
+        return value.intValue();
+    }
+
+    private static boolean scoreFlag(JsonNode node, String name) {
+        var value = node.path(name);
+        if (!value.isBoolean()) {
+            throw new IllegalArgumentException("Expected boolean for " + name);
+        }
+        return value.booleanValue();
     }
 
     /** Extracts optional preserved binary descriptor linkage from {@code v<N>.json}. */
