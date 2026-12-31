@@ -87,6 +87,7 @@ dependencies {
     testImplementation libs.grpc.inprocess
     testImplementation libs.testcontainers.postgresql
     testImplementation libs.testcontainers.localstack
+    testImplementation(testFixtures(project(':protomolt-repo-blob-s3'))) { transitive = false }
     testImplementation libs.testcontainers.junit.jupiter
 
     // Complete published BOM inventory scanned in an isolated child ClassLoader so

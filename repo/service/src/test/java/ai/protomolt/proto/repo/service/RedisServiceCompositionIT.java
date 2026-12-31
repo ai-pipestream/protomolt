@@ -1,6 +1,7 @@
 package ai.protomolt.proto.repo.service;
 
 import ai.protomolt.proto.repo.blob.redis.RedisTestServers;
+import ai.protomolt.proto.repo.blob.s3.LocalStackTestImages;
 import ai.protomolt.proto.repo.container.ledger.LedgerConfig;
 import ai.protomolt.proto.repo.v1.CreateDriveRequest;
 import ai.protomolt.proto.repo.v1.DriveServiceGrpc;

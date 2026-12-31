@@ -36,6 +36,7 @@ import ai.protomolt.proto.repo.accession.DocumentPurges;
 import ai.protomolt.proto.repo.accession.DocumentReads;
 import ai.protomolt.proto.repo.accession.DocumentSaves;
 import ai.protomolt.proto.repo.admission.DocumentSchemaAdmission;
+import ai.protomolt.proto.repo.blob.s3.LocalStackTestImages;
 import ai.protomolt.proto.repo.blob.s3.S3BlobStore;
 import ai.protomolt.proto.repo.catalog.CatalogConfig;
 import ai.protomolt.proto.repo.catalog.PostgresCatalog;
@@ -120,7 +121,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import org.testcontainers.localstack.LocalStackContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
@@ -140,8 +140,7 @@ final class ExternalPublicationFixture {
     private static final PostgreSQLContainer POSTGRES =
             new PostgreSQLContainer("postgres:19-alpine");
     private static final LocalStackContainer S3 =
-            new LocalStackContainer(DockerImageName.parse("localstack/localstack:3.8"))
-                    .withServices("s3");
+            LocalStackTestImages.s3Container();
     private static final String BUCKET = "repo-external-publication-it";
     private static final String ISSUER = "test-issuer";
     static final String SECRET_TOKEN_V1 = "SUPER_SECRET_BEARER_TOKEN_V1_NEVER_PERSIST";

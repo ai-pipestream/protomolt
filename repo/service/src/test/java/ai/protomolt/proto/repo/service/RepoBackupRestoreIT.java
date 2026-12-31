@@ -1,5 +1,6 @@
 package ai.protomolt.proto.repo.service;
 
+import ai.protomolt.proto.repo.blob.s3.LocalStackTestImages;
 import ai.protomolt.proto.repo.codec.SegmentationDigests;
 import ai.protomolt.proto.repo.codec.DocumentPartCodec;
 import ai.protomolt.proto.repo.container.ledger.LedgerConfig;

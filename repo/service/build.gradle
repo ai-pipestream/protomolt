@@ -77,6 +77,7 @@ dependencies {
     testImplementation testFixtures(project(':protomolt-iggy'))
     testImplementation libs.testcontainers.postgresql
     testImplementation libs.testcontainers.localstack
+    testImplementation(testFixtures(project(':protomolt-repo-blob-s3'))) { transitive = false }
     testImplementation libs.testcontainers.redpanda
     testImplementation libs.testcontainers.junit.jupiter
 

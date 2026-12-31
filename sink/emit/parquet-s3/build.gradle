@@ -15,6 +15,7 @@ dependencies {
     // The live suite boots its own LocalStack S3 store.
     testImplementation libs.testcontainers.junit.jupiter
     testImplementation libs.testcontainers.localstack
+    testImplementation(testFixtures(project(':protomolt-repo-blob-s3'))) { transitive = false }
     // The example Group reader used to verify round-trips materializes a Hadoop
     // Configuration; the writer and the sink never do.
     testCompileOnly libs.hadoop.client.api

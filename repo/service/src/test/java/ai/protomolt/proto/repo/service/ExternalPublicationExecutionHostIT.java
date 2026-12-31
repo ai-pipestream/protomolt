@@ -17,6 +17,7 @@ import static ai.protomolt.proto.repo.service.ExternalPublicationExecutionHarnes
 import static ai.protomolt.proto.repo.service.ExternalPublicationExecutionHarness.sourceAddress;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import ai.protomolt.proto.repo.blob.s3.LocalStackTestImages;
 import ai.protomolt.proto.repo.container.ledger.LedgerConfig;
 import ai.protomolt.proto.repo.external.v1.DeleteExternalPublicationRequest;
 import ai.protomolt.proto.repo.external.v1.ExternalIdentityProof;
@@ -57,7 +58,6 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.localstack.LocalStackContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 /**
  * Booted-host end-to-end integration tests for {@code PublishExternalDocument},
@@ -72,8 +72,7 @@ class ExternalPublicationExecutionHostIT {
 
     @Container
     static final LocalStackContainer LOCALSTACK =
-            new LocalStackContainer(DockerImageName.parse("localstack/localstack:3.8"))
-                    .withServices("s3");
+            LocalStackTestImages.s3Container();
 
     private static final String SHA_MANIFEST = "55".repeat(32);
     private static final String SHA_NLP_IN = "11".repeat(32);

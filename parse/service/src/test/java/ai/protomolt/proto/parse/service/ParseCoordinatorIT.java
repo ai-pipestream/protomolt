@@ -7,6 +7,7 @@ import ai.protomolt.proto.parse.v1.ParseDocumentRequest;
 import ai.protomolt.proto.parse.v1.ParseDocumentResponse;
 import ai.protomolt.proto.parse.v1.RoutingRule;
 import ai.protomolt.proto.repo.accession.V2RepositoryFixture;
+import ai.protomolt.proto.repo.blob.s3.LocalStackTestImages;
 import ai.protomolt.proto.repo.v1.Blob;
 import ai.protomolt.proto.repo.v1.BlobBag;
 import ai.protomolt.proto.repo.v1.Document;
@@ -38,7 +39,6 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.localstack.LocalStackContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 /**
  * End-to-end integration test of the coordinator against a REAL repo-service:
@@ -65,8 +65,7 @@ class ParseCoordinatorIT {
 
     @Container
     static final LocalStackContainer LOCALSTACK =
-            new LocalStackContainer(DockerImageName.parse("localstack/localstack:3.8"))
-                    .withServices("s3");
+            LocalStackTestImages.s3Container();
 
     static V2RepositoryFixture repo;
     static ManagedChannel repoChannel;

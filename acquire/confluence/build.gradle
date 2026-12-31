@@ -56,6 +56,7 @@ dependencies {
 
     // ProjectedParquetChangeSinkIT runs against a LocalStack S3 container.
     testImplementation libs.testcontainers.localstack
+    testImplementation(testFixtures(project(':protomolt-repo-blob-s3'))) { transitive = false }
 
     // Extract the indexing-hints and validation .proto for protoc imports.
     protobuf project(':protomolt-search-index-spi')

@@ -13,6 +13,7 @@ import ai.protomolt.proto.acquire.confluence.v1.Label;
 import ai.protomolt.proto.acquire.confluence.v1.Page;
 import ai.protomolt.proto.acquire.confluence.v1.Version;
 import ai.protomolt.proto.emit.parquet.s3.S3Clients;
+import ai.protomolt.proto.repo.blob.s3.LocalStackTestImages;
 import com.google.protobuf.Timestamp;
 import org.apache.parquet.example.data.Group;
 import org.apache.parquet.hadoop.ParquetReader;
@@ -26,7 +27,6 @@ import org.junit.jupiter.api.io.TempDir;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.localstack.LocalStackContainer;
-import org.testcontainers.utility.DockerImageName;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.BucketAlreadyExistsException;
 import software.amazon.awssdk.services.s3.model.BucketAlreadyOwnedByYouException;
@@ -53,9 +53,7 @@ class ProjectedParquetChangeSinkIT {
     private static final String PREFIX = "it-content-rows";
 
     @Container
-    static final LocalStackContainer S3 = new LocalStackContainer(
-            DockerImageName.parse("localstack/localstack:4.14"))
-            .withServices("s3");
+    static final LocalStackContainer S3 = LocalStackTestImages.s3Container();
 
     private static S3Client s3;
 

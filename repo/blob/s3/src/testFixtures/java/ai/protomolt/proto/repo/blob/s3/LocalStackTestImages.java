@@ -1,24 +1,13 @@
-package ai.protomolt.proto.repo.service;
+package ai.protomolt.proto.repo.blob.s3;
 
 import org.testcontainers.localstack.LocalStackContainer;
 import org.testcontainers.utility.DockerImageName;
 
 /**
- * Shared LocalStack S3 container fixture configuration for {@code protomolt-repo-service}
- * integration suites.
- *
- * <p>The root Gradle build injects the {@code localstack-image} version from
- * {@code gradle/libs.versions.toml} through {@link #CATALOG_IMAGE_PROPERTY} and forwards any
- * explicit CLI override through {@link #IMAGE_PROPERTY}; {@link #DEFAULT_IMAGE} stays aligned with
- * {@link #CATALOG_IMAGE_PROPERTY} as the fallback for IDE runs outside Gradle.
- *
- * <p>Upstream LocalStack unified its Community and Pro images starting with {@code 2026.3.0} and
- * requires {@code LOCALSTACK_AUTH_TOKEN} at container startup on those releases. {@code 4.14.0} is
- * the final unauthenticated Community image; {@code renovate.json} tracks both the version catalog
- * entry and Java image literals while restricting automated updates to unauthenticated {@code 3.x}
- * and {@code 4.x} tags.
+ * Creates an isolated S3 container for each integration suite. Gradle supplies the image
+ * from the version catalog. IDE runs use the same Community release without credentials.
  */
-final class LocalStackTestImages {
+public final class LocalStackTestImages {
 
     /**
      * System property injected unconditionally from {@code gradle/libs.versions.toml} so tests can
@@ -75,7 +64,8 @@ final class LocalStackTestImages {
      * @throws IllegalArgumentException if {@link #IMAGE_PROPERTY} is set to an empty or blank value
      */
     static DockerImageName image() {
-        return DockerImageName.parse(imageName());
+        // The explicit image property can point to a mirror under another repository name.
+        return DockerImageName.parse(imageName()).asCompatibleSubstituteFor("localstack/localstack");
     }
 
     /**
@@ -83,7 +73,8 @@ final class LocalStackTestImages {
      *
      * @return S3-enabled LocalStack container using {@link #image()}
      */
-    static LocalStackContainer s3Container() {
-        return new LocalStackContainer(image()).withServices(S3_SERVICE);
+    public static LocalStackContainer s3Container() {
+        // Retry a failed container launch once, before JUnit runs any test or writes S3 data.
+        return new LocalStackContainer(image()).withServices(S3_SERVICE).withStartupAttempts(2);
     }
 }

@@ -67,7 +67,7 @@ class IcebergGravitinoLiveIntegrationTest {
 
     @Container
     static final GenericContainer<?> GRAVITINO = new GenericContainer<>(
-            DockerImageName.parse("apache/gravitino-iceberg-rest:1.3.0"))
+            DockerImageName.parse("apache/gravitino-iceberg-rest:1.3.1"))
             .withExposedPorts(9001)
             .withEnv("GRAVITINO_ICEBERG_REST_WAREHOUSE", "file://" + WAREHOUSE)
             // A test fixture does not need the 1 GB default heap.

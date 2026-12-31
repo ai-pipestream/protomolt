@@ -1,6 +1,7 @@
 package ai.protomolt.proto.iceberg.s3;
 
 import ai.protomolt.proto.iceberg.IcebergSink;
+import ai.protomolt.proto.repo.blob.s3.LocalStackTestImages;
 import ai.protomolt.proto.sources.CompiledProtos;
 import ai.protomolt.proto.sources.ProtoSourceCompiler;
 import ai.protomolt.proto.sources.ProtoSourceSet;
@@ -61,9 +62,7 @@ class IcebergS3LiveIntegrationTest {
     private static final Network NETWORK = Network.newNetwork();
 
     @Container
-    static final LocalStackContainer S3 = new LocalStackContainer(
-            DockerImageName.parse("localstack/localstack:4.14"))
-            .withServices("s3")
+    static final LocalStackContainer S3 = LocalStackTestImages.s3Container()
             .withNetwork(NETWORK)
             // The catalog container reaches the store by this alias; the test JVM uses the
             // mapped port on the host. Both resolve the same s3:// keys.

@@ -16,6 +16,7 @@ import ai.protomolt.proto.metric.spi.MetricExecutor;
 import ai.protomolt.proto.metric.spi.MetricMapping;
 import ai.protomolt.proto.metric.spi.MetricMappings;
 import ai.protomolt.proto.metric.spi.MetricQueries;
+import ai.protomolt.proto.repo.blob.s3.LocalStackTestImages;
 import ai.protomolt.proto.sources.CompiledProtos;
 import ai.protomolt.proto.sources.ProtoSourceCompiler;
 import ai.protomolt.proto.sources.ProtoSourceSet;
@@ -38,7 +39,6 @@ import org.junit.jupiter.api.io.TempDir;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.localstack.LocalStackContainer;
-import org.testcontainers.utility.DockerImageName;
 
 /**
  * The metric reader over an object-store lake: the sink writes the table
@@ -51,8 +51,7 @@ import org.testcontainers.utility.DockerImageName;
 class IcebergS3MetricIT {
 
     @Container
-    static final LocalStackContainer S3 = new LocalStackContainer(
-            DockerImageName.parse("localstack/localstack:3.8")).withServices("s3");
+    static final LocalStackContainer S3 = LocalStackTestImages.s3Container();
 
     private static final String PROTO = """
             syntax = "proto3";

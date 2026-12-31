@@ -12,6 +12,7 @@ import ai.protomolt.proto.intake.v1.IngestDocumentRequest;
 import ai.protomolt.proto.intake.v1.IngestDocumentResponse;
 import ai.protomolt.proto.intake.v1.IntakeServiceGrpc;
 import ai.protomolt.proto.intake.v1.RawPayload;
+import ai.protomolt.proto.repo.blob.s3.LocalStackTestImages;
 import ai.protomolt.proto.repo.container.ledger.LedgerConfig;
 import ai.protomolt.proto.repo.service.RepoServiceConfig;
 import ai.protomolt.proto.repo.service.RepoServiceModule;
@@ -38,7 +39,6 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.localstack.LocalStackContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 /**
  * Proves the role-node claim behind the ServiceModule SPI: the SAME module
@@ -61,8 +61,7 @@ class RoleNodeIT {
 
     @Container
     static final LocalStackContainer LOCALSTACK =
-            new LocalStackContainer(DockerImageName.parse("localstack/localstack:3.8"))
-                    .withServices("s3");
+            LocalStackTestImages.s3Container();
 
     static Composer.Node repoNode;
     static Composer.Node intakeNode;

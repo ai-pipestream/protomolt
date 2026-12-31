@@ -8,7 +8,6 @@ import org.junit.jupiter.api.Test;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.localstack.LocalStackContainer;
-import org.testcontainers.utility.DockerImageName;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
@@ -20,8 +19,7 @@ import static org.assertj.core.api.Assertions.*;
 /** Successful reads use real versioned storage, including exact-boundary and empty objects. */
 @Testcontainers
 class S3BoundedReadIT {
-    @Container static final LocalStackContainer BACKEND = new LocalStackContainer(
-            DockerImageName.parse("localstack/localstack:3.8")).withServices("s3");
+    @Container static final LocalStackContainer BACKEND = LocalStackTestImages.s3Container();
     static S3Client client;
     static S3BlobStore store;
     static final String BUCKET = "bounded-read-it";

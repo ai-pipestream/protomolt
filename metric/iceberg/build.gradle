@@ -23,6 +23,7 @@ dependencies {
     testImplementation libs.awssdk.url.connection.client
     testImplementation libs.testcontainers.junit.jupiter
     testImplementation libs.testcontainers.localstack
+    testImplementation(testFixtures(project(':protomolt-repo-blob-s3'))) { transitive = false }
     // The fixture catalog: JdbcCatalog over sqlite honors io-impl, so the
     // sink's Parquet lands on real disk for DuckDB to read.
     testRuntimeOnly libs.sqlite.jdbc

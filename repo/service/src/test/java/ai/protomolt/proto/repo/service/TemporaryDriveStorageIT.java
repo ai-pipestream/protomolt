@@ -4,6 +4,7 @@ import ai.protomolt.proto.actions.Caller;
 import ai.protomolt.proto.authz.grpc.CallerContexts;
 import ai.protomolt.proto.repo.accession.*;
 import ai.protomolt.proto.repo.blob.redis.RedisTestServers;
+import ai.protomolt.proto.repo.blob.s3.LocalStackTestImages;
 import ai.protomolt.proto.repo.container.ledger.LedgerConfig;
 import ai.protomolt.proto.repo.spi.*;
 import ai.protomolt.proto.repo.v1.*;

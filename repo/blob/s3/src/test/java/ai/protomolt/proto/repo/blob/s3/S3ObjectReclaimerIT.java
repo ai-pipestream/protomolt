@@ -6,7 +6,6 @@ import org.junit.jupiter.api.*;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.localstack.LocalStackContainer;
-import org.testcontainers.utility.DockerImageName;
 import software.amazon.awssdk.auth.credentials.*;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
@@ -16,8 +15,7 @@ import static org.assertj.core.api.Assertions.*;
 /** Actual versioned bytes and markers, including suspended versioning's null version. */
 @Testcontainers
 class S3ObjectReclaimerIT {
-    @Container static final LocalStackContainer S3 = new LocalStackContainer(
-            DockerImageName.parse("localstack/localstack:3.8")).withServices("s3");
+    @Container static final LocalStackContainer S3 = LocalStackTestImages.s3Container();
     static S3Client client;
     static S3BlobStore store;
     static S3ObjectReclaimer reclaimer;

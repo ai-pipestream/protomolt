@@ -8,6 +8,7 @@ import ai.protomolt.proto.descriptors.DescriptorFingerprints;
 import ai.protomolt.proto.repo.archive.*;
 import ai.protomolt.proto.repo.archive.RepositorySink;
 import ai.protomolt.proto.repo.archive.v1.*;
+import ai.protomolt.proto.repo.blob.s3.LocalStackTestImages;
 import ai.protomolt.proto.repo.container.ledger.LedgerConfig;
 import ai.protomolt.proto.repo.sink.v1.*;
 import ai.protomolt.proto.repo.spi.RepositoryCaller;

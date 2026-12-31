@@ -54,6 +54,7 @@ import ai.protomolt.proto.repo.admin.v1.RotateWriterCredentialResponse;
 import ai.protomolt.proto.repo.admin.v1.StepGrantScope;
 import ai.protomolt.proto.repo.admin.v1.WriterCredentialRef;
 import ai.protomolt.proto.repo.admin.v1.WriterGrantSpec;
+import ai.protomolt.proto.repo.blob.s3.LocalStackTestImages;
 import ai.protomolt.proto.repo.catalog.CatalogRecords;
 import ai.protomolt.proto.repo.container.ledger.LedgerConfig;
 import ai.protomolt.proto.repo.semantic.v1.EmbeddingSetKey;
@@ -87,7 +88,6 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.localstack.LocalStackContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 /**
  * End-to-end verification of {@code RepositoryAdminService} over both Netty gRPC and the HTTP
@@ -102,8 +102,7 @@ class RepositoryAdminServiceIT {
 
     @Container
     static final LocalStackContainer LOCALSTACK =
-            new LocalStackContainer(DockerImageName.parse("localstack/localstack:3.8"))
-                    .withServices("s3");
+            LocalStackTestImages.s3Container();
 
     private static RepositoryAdminTestSupport.RunningHost host;
 

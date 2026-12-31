@@ -10,6 +10,7 @@ import ai.protomolt.proto.authz.IntakeWriterScope;
 import ai.protomolt.proto.authz.FakeOpenIdProvider;
 import ai.protomolt.proto.authz.OidcConsoleSessions;
 import ai.protomolt.proto.http.connect.ConnectGateway;
+import ai.protomolt.proto.repo.blob.s3.LocalStackTestImages;
 import ai.protomolt.proto.repo.container.ledger.LedgerConfig;
 import ai.protomolt.proto.repo.v1.Access;
 import ai.protomolt.proto.repo.v1.AccessRule;

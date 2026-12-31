@@ -19,7 +19,6 @@ import org.junit.jupiter.api.Test;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.localstack.LocalStackContainer;
-import org.testcontainers.utility.DockerImageName;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
@@ -32,7 +31,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Exact-version reclamation correctness against real LocalStack 3.8: only the
+ * Exact-version reclamation against LocalStack S3. Only the
  * addressed immutable version id is deleted, neighbors and delete markers
  * survive, refusal throws before any destructive effect, backend failures are
  * never classified as absence, and discovery advertises the capability only
@@ -40,8 +39,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 @Testcontainers
 class S3ExactVersionReclaimerIT {
-    @Container static final LocalStackContainer S3 = new LocalStackContainer(
-            DockerImageName.parse("localstack/localstack:3.8")).withServices("s3");
+    @Container static final LocalStackContainer S3 = LocalStackTestImages.s3Container();
     static S3Client client;
     static S3BlobStore store;
     static ai.protomolt.proto.repo.blob.spi.ExactVersionReclaimer reclaimer;

@@ -3,6 +3,7 @@ package ai.protomolt.proto.repo.service;
 import ai.protomolt.proto.config.ConceptSchemeMounts;
 import ai.protomolt.proto.config.ConfigSource;
 import ai.protomolt.proto.config.DistributedConfig;
+import ai.protomolt.proto.repo.blob.s3.LocalStackTestImages;
 import ai.protomolt.proto.repo.container.ledger.LedgerConfig;
 import ai.protomolt.proto.repo.v1.Access;
 import ai.protomolt.proto.repo.v1.AccessRule;

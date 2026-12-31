@@ -23,6 +23,7 @@ import ai.protomolt.proto.repo.archive.v1.ReadRenditionRequest;
 import ai.protomolt.proto.repo.archive.v1.RenditionContent;
 import ai.protomolt.proto.repo.archive.v1.RenditionDescriptor;
 import ai.protomolt.proto.repo.archive.v1.VersioningPolicy;
+import ai.protomolt.proto.repo.blob.s3.LocalStackTestImages;
 import ai.protomolt.proto.repo.container.ledger.LedgerConfig;
 import ai.protomolt.proto.repo.external.v1.ExternalPublicationServiceGrpc;
 import ai.protomolt.proto.repo.external.v1.GetExternalPublicationLedgerRequest;

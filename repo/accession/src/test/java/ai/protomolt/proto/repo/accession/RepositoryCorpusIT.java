@@ -3,6 +3,7 @@ package ai.protomolt.proto.repo.accession;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import ai.protomolt.proto.repo.blob.s3.LocalStackTestImages;
 import ai.protomolt.proto.repo.v1.NodeAddress;
 import ai.protomolt.proto.repo.v2.DocumentFilter;
 import ai.protomolt.proto.repo.v2.DocumentSort;
@@ -30,7 +31,6 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.localstack.LocalStackContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 /**
  * The corpus loaded through the real save path into PostgreSQL and S3: two
@@ -42,8 +42,7 @@ import org.testcontainers.utility.DockerImageName;
  */
 class RepositoryCorpusIT {
     static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
-    static final LocalStackContainer S3 = new LocalStackContainer(DockerImageName.parse("localstack/localstack:3.8"))
-            .withServices("s3");
+    static final LocalStackContainer S3 = LocalStackTestImages.s3Container();
 
     static V2RepositoryFixture first;
     static V2RepositoryFixture second;
