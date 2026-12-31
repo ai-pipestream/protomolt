@@ -67,19 +67,12 @@ class IcebergGravitinoLiveIntegrationTest {
 
     @Container
     static final GenericContainer<?> GRAVITINO = new GenericContainer<>(
-            DockerImageName.parse("apache/gravitino-iceberg-rest:1.3.1"))
+            DockerImageName.parse("apache/gravitino-iceberg-rest:2.0.0"))
             .withExposedPorts(9001)
             .withEnv("GRAVITINO_ICEBERG_REST_WAREHOUSE", "file://" + WAREHOUSE)
             // A test fixture does not need the 1 GB default heap.
             .withEnv("GRAVITINO_MEM", "-Xms256m -Xmx512m -XX:MaxMetaspaceSize=256m")
             .withFileSystemBind(WAREHOUSE, WAREHOUSE, BindMode.READ_WRITE)
-            // The aliyun bundle shades an older jackson-core that can win the libs/* glob and
-            // break every write with a NoSuchMethodError; this lane is file:// only, so the
-            // compose fixture drops the jar and so do we.
-            .withCreateContainerCmdModifier(cmd -> cmd.withEntrypoint(
-                    "/bin/bash", "-c",
-                    "rm -f /opt/gravitino-iceberg-rest-server/libs/gravitino-iceberg-aliyun-bundle-*.jar"
-                            + " && exec /opt/gravitino-iceberg-rest-server/bin/start-iceberg-rest-server.sh"))
             .waitingFor(Wait.forHttp("/iceberg/v1/config").forPort(9001)
                     .withStartupTimeout(Duration.ofMinutes(3)));
 
