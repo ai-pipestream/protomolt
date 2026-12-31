@@ -17,6 +17,7 @@ import ai.protomolt.proto.graph.v1.GraphProviderCapabilities;
 import ai.protomolt.proto.graph.v1.GraphPublicationReceipt;
 import java.util.List;
 import java.util.OptionalLong;
+import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -100,8 +101,24 @@ public interface GraphProvider extends AutoCloseable {
                 GraphCapability.GRAPH_CAPABILITY_PATCH_FEED, capabilities().getProviderName());
     }
 
-    /** Subscribes to committed RDF Patches under {@link GraphCapability#GRAPH_CAPABILITY_PATCH_FEED}. */
-    default AutoCloseable subscribePatches(
+    /** A registered patch feed. Observe completion to detect a lost stream even when no rows arrive. */
+    interface PatchSubscription extends AutoCloseable {
+        /**
+         * Completes normally on local close or clean end of stream. A stream or subscriber failure
+         * completes exceptionally with a {@link GraphProviderException} retaining the cause.
+         */
+        CompletionStage<Void> completion();
+
+        /** Stops delivery. Repeated calls leave the first terminal result intact. */
+        @Override
+        void close();
+    }
+
+    /**
+     * Subscribes to committed RDF patches under {@link GraphCapability#GRAPH_CAPABILITY_PATCH_FEED}.
+     * Registration failures are thrown here. Later failures reach {@link PatchSubscription#completion()}.
+     */
+    default PatchSubscription subscribePatches(
             GraphTargetSpec graphFilter, Consumer<List<RdfPatchOperation>> subscriber) {
         throw GraphProviderException.unimplemented(
                 GraphCapability.GRAPH_CAPABILITY_PATCH_FEED, capabilities().getProviderName());

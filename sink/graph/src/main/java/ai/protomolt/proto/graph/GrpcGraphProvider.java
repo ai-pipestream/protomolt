@@ -80,7 +80,8 @@ public final class GrpcGraphProvider implements GraphProvider {
     private final Duration callDeadline;
     private final RdfDatasetServiceGrpc.RdfDatasetServiceBlockingStub blockingStub;
     private final GrpcRemoteTransactionRunner remoteRunner;
-    private final CopyOnWriteArrayList<AutoCloseable> openSubscriptions = new CopyOnWriteArrayList<>();
+    private final CopyOnWriteArrayList<PatchSubscription> openSubscriptions = new CopyOnWriteArrayList<>();
+    private volatile boolean closed;
 
     /** Constructs a remote provider from a verified {@link VerifiedGraphProfile} and channel. */
     public GrpcGraphProvider(
@@ -165,11 +166,24 @@ public final class GrpcGraphProvider implements GraphProvider {
     }
 
     @Override
-    public AutoCloseable subscribePatches(
+    public PatchSubscription subscribePatches(
             GraphTargetSpec graphFilter, Consumer<List<RdfPatchOperation>> subscriber) {
-        AutoCloseable handle = remoteRunner.subscribePatches(graphFilter, subscriber);
-        openSubscriptions.add(handle);
-        return handle;
+        GraphCapabilityGuards.requireCapability(capabilities, GraphCapability.GRAPH_CAPABILITY_PATCH_FEED);
+        var subscription = new GrpcPatchSubscription(Objects.requireNonNull(subscriber, "subscriber"));
+        openSubscriptions.add(subscription);
+        subscription.completion().whenComplete((ignored, failure) -> openSubscriptions.remove(subscription));
+        // Register before checking shutdown so close() also reaches calls awaiting the handshake.
+        if (closed) {
+            subscription.close();
+            throw GraphProviderException.failedPrecondition("Graph provider is closed");
+        }
+        try {
+            remoteRunner.subscribePatches(graphFilter, subscription);
+            return subscription;
+        } catch (RuntimeException failure) {
+            subscription.close();
+            throw failure;
+        }
     }
 
     @Override
@@ -209,14 +223,8 @@ public final class GrpcGraphProvider implements GraphProvider {
 
     @Override
     public void close() {
-        for (AutoCloseable sub : openSubscriptions) {
-            try {
-                sub.close();
-            } catch (Exception ignored) {
-                // Best-effort subscription cleanup.
-            }
-        }
-        openSubscriptions.clear();
+        closed = true;
+        openSubscriptions.forEach(PatchSubscription::close);
         if (closeChannelOnShutdown && channel instanceof ManagedChannel mc) {
             mc.shutdownNow();
         }
