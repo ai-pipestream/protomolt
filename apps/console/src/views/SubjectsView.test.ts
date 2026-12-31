@@ -113,6 +113,30 @@ describe('SubjectsView', () => {
     wrapper.unmount()
   })
 
+  it('queues manual retries behind active reads and gives them the next free slot', async () => {
+    api.listSubjects.mockResolvedValue(Array.from({ length: 10 }, (_, i) => 'subject-' + i))
+    api.listVersions.mockRejectedValueOnce(new Error('Unavailable')).mockResolvedValue([1])
+    let release!: () => void
+    let finish!: () => void
+    api.documentationScore.mockReturnValueOnce(new Promise<void>((resolve) => { release = resolve }))
+      .mockReturnValue(new Promise<void>((resolve) => { finish = resolve }))
+    const wrapper = await mountView()
+    expect(api.documentationScore).toHaveBeenCalledTimes(8)
+    await wrapper.get('tbody tr button').trigger('click')
+    await flushPromises()
+    expect(api.listVersions).toHaveBeenCalledTimes(9)
+    expect(api.documentationScore).toHaveBeenCalledTimes(8)
+    release()
+    await flushPromises()
+    expect(api.documentationScore).toHaveBeenCalledTimes(9)
+    expect(api.documentationScore).toHaveBeenLastCalledWith('subject-0', 1, expect.any(AbortSignal))
+    finish()
+    await flushPromises()
+    expect(api.documentationScore).toHaveBeenCalledTimes(10)
+    expect(api.documentationScore).toHaveBeenLastCalledWith('subject-9', 1, expect.any(AbortSignal))
+    wrapper.unmount()
+  })
+
   it('bounds in-flight reads and keeps completed scores across filters until reload', async () => {
     api.listSubjects.mockResolvedValue(Array.from({ length: 12 }, (_, i) => 'subject-' + i))
     api.listVersions.mockResolvedValue([1])

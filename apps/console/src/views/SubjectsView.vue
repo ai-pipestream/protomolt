@@ -99,7 +99,7 @@
                 <span class="text-error" :title="row.error">
                   {{ row.versionCount === null ? 'Versions unavailable' : 'Score unavailable' }}
                 </span>
-                <v-btn size="small" variant="text" @click.stop="loadRow(row, listing.signal)">Retry</v-btn>
+                <v-btn size="small" variant="text" @click.stop="retryRow(row)">Retry</v-btn>
               </template>
               <span v-else-if="!row.versionCount">No versions</span>
               <span v-else-if="!row.score">No score recorded</span>
@@ -161,10 +161,37 @@ const filtered = computed(() => {
 
 const ROW_CONCURRENCY = 8
 let listing = new AbortController()
+let retryRow: (row: SubjectRow) => void
+
+// A retry takes the next free slot in this listing. Filtering only changes visibility.
+function scheduleRows(items: SubjectRow[], signal: AbortSignal) {
+  const pending = items.values()
+  const retries: SubjectRow[] = []
+  let active = 0
+
+  function schedule() {
+    while (!signal.aborted && active < ROW_CONCURRENCY) {
+      const row = retries.shift() ?? pending.next().value
+      if (!row) return
+      active++
+      void loadRow(row, signal).finally(() => {
+        active--
+        schedule()
+      })
+    }
+  }
+
+  schedule()
+  return (row: SubjectRow) => {
+    if (row.loading || signal.aborted) return
+    row.loading = true
+    row.error = ''
+    retries.push(row)
+    schedule()
+  }
+}
 
 async function loadRow(row: SubjectRow, signal: AbortSignal) {
-  row.loading = true
-  row.error = ''
   try {
     if (row.versionCount === null) {
       const versions = await registryApi.listVersions(row.subject, signal)
@@ -187,6 +214,7 @@ async function load() {
   listing.abort()
   listing = new AbortController()
   const { signal } = listing
+  rows.value = []
   loading.value = true
   error.value = ''
   try {
@@ -195,15 +223,7 @@ async function load() {
     rows.value = subjects.map((subject) => ({
       subject, versionCount: null, latestVersion: null, loading: true, error: '',
     }))
-    // Each worker takes the next row after both reads finish. Filtering only changes visibility.
-    const pending = rows.value.values()
-    async function worker() {
-      for (const row of pending) {
-        if (signal.aborted) return
-        await loadRow(row, signal)
-      }
-    }
-    await Promise.all(Array.from({ length: Math.min(ROW_CONCURRENCY, subjects.length) }, worker))
+    retryRow = scheduleRows(rows.value, signal)
   } catch (e) {
     if (!signal.aborted) error.value = errorMessage(e)
   } finally {
