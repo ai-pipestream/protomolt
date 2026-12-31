@@ -37,6 +37,30 @@ describe('RegistryApi', () => {
     api = new RegistryApi('/api/protomolt', fetchMock)
   })
 
+  it('reads the exact registration score through the native action and preserves zero', async () => {
+    const key = { subject: 'a/b.proto', version: 2 }
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ...key, score: {} }))
+    const score = await api.documentationScore(key.subject, key.version)
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/protomolt/protomolt/actions/documentation-score')
+    expect(sent(fetchMock).method).toBe('POST')
+    expect(sent(fetchMock).headers['Content-Type']).toBe('application/json')
+    expect(JSON.parse(sent(fetchMock).body)).toEqual(key)
+    expect(score).toMatchObject({ total: 0, owner: false, metadataPoints: 0 })
+    fetchMock.mockResolvedValueOnce(jsonResponse(key))
+    await expect(api.documentationScore(key.subject, key.version)).resolves.toBeUndefined()
+  })
+
+  it('rejects mismatched identities, invalid protobuf and denied reads', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ subject: 'x', version: 2, score: {} }))
+    await expect(api.documentationScore('x', 1)).rejects.toThrow('different schema version')
+    fetchMock.mockResolvedValueOnce(jsonResponse({ subject: 'y', version: 1, score: {} }))
+    await expect(api.documentationScore('x', 1)).rejects.toThrow('different schema version')
+    fetchMock.mockResolvedValueOnce(jsonResponse({ subject: 'x', version: 1, score: { total: 'bad' } }))
+    await expect(api.documentationScore('x', 1)).rejects.toThrow()
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'permission-denied', message: 'Denied' }, 403))
+    await expect(api.documentationScore('x', 1)).rejects.toThrow('Denied')
+  })
+
   it('lists subjects', async () => {
     fetchMock.mockResolvedValue(jsonResponse(['a', 'b/c.proto']))
     await expect(api.listSubjects()).resolves.toEqual(['a', 'b/c.proto'])

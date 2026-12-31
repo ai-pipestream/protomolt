@@ -24,6 +24,7 @@ import ai.protomolt.proto.jobs.service.events.WorkflowRunEventRelay;
 import ai.protomolt.proto.jobs.service.store.WorkflowRunDatabase;
 import ai.protomolt.proto.jobs.service.worker.WorkflowRunWorker;
 import ai.protomolt.proto.mesh.cluster.ClusterActions;
+import ai.protomolt.proto.registry.service.DocumentationScoreAction;
 import ai.protomolt.proto.registry.service.SchemaRegistryServer;
 import ai.protomolt.proto.schema.registry.git.GitSchemaRegistryStore;
 import ai.protomolt.proto.server.ProtoToolsServerConfig;
@@ -133,6 +134,9 @@ final class ProtoMoltServeBootstrap {
         try {
             if (starter != null) {
                 starter.install(catalog, serviceProfiles);
+            }
+            if (store != null) {
+                catalog.register(new DocumentationScoreAction(store));
             }
             if (options.demo()) {
                 DemoSchemas.seed(context.registry(), store);

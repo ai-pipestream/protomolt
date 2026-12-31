@@ -52,6 +52,13 @@ class SchemaRegistryModuleTest {
                     .POST(HttpRequest.BodyPublishers.ofString("{}")).build(), HttpResponse.BodyHandlers.ofString());
             assertThat(action.statusCode()).isEqualTo(200);
             assertThat(action.body()).contains("contributed");
+            var score = client.send(HttpRequest.newBuilder(uri.resolve("/protomolt/actions/documentation-score"))
+                    .header("Authorization", "Bearer test-token")
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("""
+                            {"subject":"test.proto","version":1}""")).build(), HttpResponse.BodyHandlers.ofString());
+            assertThat(score.statusCode()).as(score.body()).isEqualTo(200);
+            assertThat(score.body()).contains("\"eligible\":1");
         }
         try (var rebound = new ServerSocket(port)) { assertThat(rebound.isBound()).isTrue(); }
     }

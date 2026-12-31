@@ -70,6 +70,7 @@
         <thead>
           <tr>
             <th>Subject</th>
+            <th>Documentation at registration</th>
             <th class="text-right">Versions</th>
             <th class="text-right">Latest</th>
             <th class="text-right" style="width: 1%"></th>
@@ -92,8 +93,26 @@
                 <span class="font-mono">{{ row.subject }}</span>
               </router-link>
             </td>
+            <td>
+              <span v-if="row.loading" class="text-medium-emphasis">Loading score…</span>
+              <template v-else-if="row.error">
+                <span class="text-error" :title="row.error">
+                  {{ row.versionCount === null ? 'Versions unavailable' : 'Score unavailable' }}
+                </span>
+                <v-btn size="small" variant="text" @click.stop="retryRow(row)">Retry</v-btn>
+              </template>
+              <span v-else-if="!row.versionCount">No versions</span>
+              <span v-else-if="!row.score">No score recorded</span>
+              <template v-else>
+                <strong>{{ row.score.total }}/100</strong>
+                <div class="text-caption text-medium-emphasis">
+                  Coverage {{ row.score.coveragePoints }}/60 · Metadata {{ row.score.metadataPoints }}/30 · Reuse {{ row.score.reusePoints }}/10
+                </div>
+              </template>
+            </td>
             <td class="text-right">
-              <v-skeleton-loader v-if="row.versionCount === null" type="text" width="40" class="d-inline-block" />
+              <span v-if="row.error && row.versionCount === null">—</span>
+              <v-skeleton-loader v-else-if="row.versionCount === null" type="text" width="40" class="d-inline-block" />
               <v-chip v-else size="x-small" variant="tonal">{{ row.versionCount }}</v-chip>
             </td>
             <td class="text-right text-medium-emphasis">
@@ -110,6 +129,7 @@
 </template>
 
 <script setup lang="ts">
+import type { DocumentationBreakdown } from '../gen/ai/protomolt/proto/schema/registry/v1/documentation_score_pb'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import RegistryHeaderBar from '../components/RegistryHeaderBar.vue'
@@ -120,6 +140,9 @@ interface SubjectRow {
   subject: string
   versionCount: number | null
   latestVersion: number | null
+  score?: DocumentationBreakdown
+  loading: boolean
+  error: string
 }
 
 const router = useRouter()
@@ -136,29 +159,75 @@ const filtered = computed(() => {
   return rows.value.filter((r) => r.subject.toLowerCase().includes(q))
 })
 
+const ROW_CONCURRENCY = 8
+let listing = new AbortController()
+let retryRow: (row: SubjectRow) => void
+
+// A retry takes the next free slot in this listing. Filtering only changes visibility.
+function scheduleRows(items: SubjectRow[], signal: AbortSignal) {
+  const pending = items.values()
+  const retries: SubjectRow[] = []
+  let active = 0
+
+  function schedule() {
+    while (!signal.aborted && active < ROW_CONCURRENCY) {
+      const row = retries.shift() ?? pending.next().value
+      if (!row) return
+      active++
+      void loadRow(row, signal).finally(() => {
+        active--
+        schedule()
+      })
+    }
+  }
+
+  schedule()
+  return (row: SubjectRow) => {
+    if (row.loading || signal.aborted) return
+    row.loading = true
+    row.error = ''
+    retries.push(row)
+    schedule()
+  }
+}
+
+async function loadRow(row: SubjectRow, signal: AbortSignal) {
+  try {
+    if (row.versionCount === null) {
+      const versions = await registryApi.listVersions(row.subject, signal)
+      if (signal.aborted) return
+      row.versionCount = versions.length
+      row.latestVersion = versions.at(-1) ?? null
+    }
+    if (row.latestVersion !== null) {
+      const score = await registryApi.documentationScore(row.subject, row.latestVersion, signal)
+      if (!signal.aborted) row.score = score
+    }
+  } catch (e) {
+    if (!signal.aborted) row.error = errorMessage(e) || 'Could not load subject details.'
+  } finally {
+    if (!signal.aborted) row.loading = false
+  }
+}
+
 async function load() {
+  listing.abort()
+  listing = new AbortController()
+  const { signal } = listing
+  rows.value = []
   loading.value = true
   error.value = ''
   try {
     const subjects = await registryApi.listSubjects()
-    rows.value = subjects.map((subject) => ({ subject, versionCount: null, latestVersion: null }))
-    // Version counts fan out in parallel; a failing subject just keeps its
-    // placeholder rather than failing the whole list.
-    await Promise.all(
-      rows.value.map(async (row) => {
-        try {
-          const versions = await registryApi.listVersions(row.subject)
-          row.versionCount = versions.length
-          row.latestVersion = versions.length ? versions[versions.length - 1] : null
-        } catch {
-          /* row stays unknown */
-        }
-      }),
-    )
+    if (signal.aborted) return
+    rows.value = subjects.map((subject) => ({
+      subject, versionCount: null, latestVersion: null, loading: true, error: '',
+    }))
+    retryRow = scheduleRows(rows.value, signal)
   } catch (e) {
-    error.value = errorMessage(e)
+    if (!signal.aborted) error.value = errorMessage(e)
   } finally {
-    loading.value = false
+    if (!signal.aborted) loading.value = false
   }
 }
 
@@ -179,7 +248,10 @@ onMounted(() => {
   load()
   window.addEventListener('keydown', onKeydown)
 })
-onUnmounted(() => window.removeEventListener('keydown', onKeydown))
+onUnmounted(() => {
+  listing.abort()
+  window.removeEventListener('keydown', onKeydown)
+})
 </script>
 
 <style scoped>

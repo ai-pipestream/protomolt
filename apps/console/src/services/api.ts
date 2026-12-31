@@ -12,6 +12,12 @@
  *  - the descriptor-set extra returns binary `application/x-protobuf`
  */
 
+import { create, fromJson, toJsonString } from '@bufbuild/protobuf'
+import {
+  DocumentationScoreRequestSchema,
+  DocumentationScoreResponseSchema,
+} from '../gen/ai/protomolt/proto/schema/registry/v1/documentation_score_pb'
+
 export interface SchemaReference {
   name: string
   subject: string
@@ -160,8 +166,25 @@ export class RegistryApi {
   }
 
   /** GET /subjects/{s}/versions — ascending version numbers. */
-  listVersions(subject: string): Promise<number[]> {
-    return this.json('GET', `/subjects/${enc(subject)}/versions`)
+  listVersions(subject: string, signal?: AbortSignal): Promise<number[]> {
+    return this.json('GET', `/subjects/${enc(subject)}/versions`, undefined, signal)
+  }
+
+  /** Read the stored snapshot for the version on screen, including a measured zero. */
+  async documentationScore(subject: string, version: number, signal?: AbortSignal) {
+    const request = create(DocumentationScoreRequestSchema, { subject, version })
+    const res = await this.fetchFn(`${this.base}/protomolt/actions/documentation-score`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: toJsonString(DocumentationScoreRequestSchema, request),
+      signal,
+    })
+    if (!res.ok) throw await toRegistryError(res)
+    const result = fromJson(DocumentationScoreResponseSchema, await res.json())
+    if (result.subject !== subject || result.version !== version) {
+      throw new Error('The registry returned a score for a different schema version.')
+    }
+    return result.score
   }
 
   /** GET /subjects/{s}/versions/{v|latest} */
@@ -270,9 +293,10 @@ export class RegistryApi {
 
   // -------- plumbing
 
-  private async json<T>(method: string, path: string, body?: unknown): Promise<T> {
+  private async json<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
     const res = await this.fetchFn(`${this.base}${path}`, {
       method,
+      ...(signal ? { signal } : {}),
       ...(body === undefined ? {} : { headers: JSON_HEADERS, body: JSON.stringify(body) }),
     })
     if (!res.ok) throw await toRegistryError(res)

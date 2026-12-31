@@ -56,6 +56,7 @@ class BranchBoundActionTest {
                 }
                 """, List.of());
         catalog = ActionCatalog.defaults(ActionContext.create())
+                .register(new DocumentationScoreAction(store))
                 .register(new PublishConfigAction(store));
         server = SchemaRegistryServer.builder(SchemaRegistryServerConfig.defaults()
                         .withHost("127.0.0.1").withPort(0).withApiToken("operator"), store)
@@ -109,6 +110,22 @@ class BranchBoundActionTest {
                 send("POST", "/protomolt/actions/list-types", "{}", "alice");
 
         assertThat(read.statusCode()).as(read.body()).isEqualTo(200);
+    }
+
+    @Test
+    void branchBoundReadersCanReadScoresButCannotInferMissingVersionsAsZero() throws Exception {
+        String path = "/protomolt/actions/documentation-score";
+        String input = """
+                {"subject":"cfg/v1/limits.proto","version":1}""";
+        var result = send("POST", path, input, "alice");
+        assertThat(result.statusCode()).as(result.body()).isEqualTo(200);
+        var score = JSON.readTree(result.body()).path("score");
+        assertThat(score.path("eligible").asInt()).isEqualTo(2);
+        assertThat(score.path("total").asInt()).isZero();
+        var missing = send("POST", path, """
+                {"subject":"cfg/v1/limits.proto","version":2}""", "alice");
+        assertThat(missing.statusCode()).isEqualTo(404);
+        assertThat(JSON.readTree(missing.body()).path("error").asText()).isEqualTo("version-not-found");
     }
 
     @Test

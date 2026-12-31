@@ -13,6 +13,7 @@ vi.mock('../services/api', async (importOriginal) => {
     registryApi: {
       listVersions: vi.fn(),
       getVersion: vi.fn(),
+      documentationScore: vi.fn(),
       subjectConfig: vi.fn(),
       globalConfig: vi.fn(),
       descriptorSet: vi.fn(),
@@ -60,6 +61,7 @@ async function mountDetail(subject = 'example/person.proto') {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  api.documentationScore.mockResolvedValue(undefined)
   api.listVersions.mockResolvedValue([1, 2])
   api.getVersion.mockImplementation(async (_s: string, v: number | 'latest') =>
     envelope(v === 'latest' ? 2 : v),
@@ -76,6 +78,30 @@ describe('SubjectDetailView', () => {
     // Version timeline, latest first.
     expect(wrapper.text()).toContain('v2')
     expect(wrapper.text()).toContain('latest')
+  })
+
+  it('shows evidence for the selected version even when the latest score arrives late', async () => {
+    let finish!: (value: { total: number }) => void
+    api.documentationScore.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+      .mockResolvedValueOnce({
+        total: 47, coveragePoints: 17, metadataPoints: 20, reusePoints: 10,
+        documented: 2, eligible: 7, owner: true, license: false, versionNotes: true, reusedBy: 3,
+      })
+    const wrapper = await mountDetail()
+    expect(wrapper.text()).toContain('Loading score')
+    const firstVersion = wrapper.findAll('.v-list-item').find(item => item.text().trim() === 'v1')
+    await firstVersion!.trigger('click')
+    await flushPromises()
+    expect(api.documentationScore).toHaveBeenLastCalledWith('example/person.proto', 1, expect.any(AbortSignal))
+    expect(api.documentationScore.mock.calls[0][2].aborted).toBe(true)
+    finish({ total: 99 })
+    await flushPromises()
+    expect(wrapper.text()).toContain('47/100')
+    expect(wrapper.text()).toContain('2 of 7 declarations described')
+    expect(wrapper.text()).toContain('Owner present · License missing · Version notes present')
+    expect(wrapper.text()).toContain('Referenced by 3 other subjects')
+    expect(wrapper.text()).not.toContain('99/100')
+    wrapper.unmount()
   })
 
   it('shows the effective compatibility mode as inherited from global', async () => {
