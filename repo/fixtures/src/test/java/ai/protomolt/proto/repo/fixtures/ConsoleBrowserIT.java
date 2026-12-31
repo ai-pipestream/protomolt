@@ -9,6 +9,7 @@ import ai.protomolt.proto.authz.AclIdentity;
 import ai.protomolt.proto.authz.OidcConsoleSessions;
 import ai.protomolt.proto.authz.OidcConsoleSettings;
 import ai.protomolt.proto.repo.accession.RepositoryCorpus;
+import ai.protomolt.proto.repo.blob.s3.LocalStackTestImages;
 import ai.protomolt.proto.repo.container.ledger.LedgerConfig;
 import ai.protomolt.proto.repo.service.ConsoleSignInHandler;
 import ai.protomolt.proto.repo.service.RepoServiceConfig;
@@ -35,7 +36,6 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.localstack.LocalStackContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 /**
  * The console's browser leg: Playwright drives the built console bundle in Chromium against a
@@ -72,7 +72,7 @@ class ConsoleBrowserIT {
 
     @Container
     static final LocalStackContainer LOCALSTACK =
-            new LocalStackContainer(DockerImageName.parse("localstack/localstack:3.8")).withServices("s3");
+            LocalStackTestImages.s3Container();
 
     @Container
     static final GenericContainer<?> KEYCLOAK = new GenericContainer<>("quay.io/keycloak/keycloak:26.4")

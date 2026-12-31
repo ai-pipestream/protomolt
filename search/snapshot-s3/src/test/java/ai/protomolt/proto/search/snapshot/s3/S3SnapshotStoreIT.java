@@ -1,5 +1,6 @@
 package ai.protomolt.proto.search.snapshot.s3;
 
+import ai.protomolt.proto.repo.blob.s3.LocalStackTestImages;
 import ai.protomolt.proto.repo.v1.Document;
 import ai.protomolt.proto.repo.v1.SearchMetadata;
 import ai.protomolt.proto.search.service.IndexSnapshots;
@@ -17,7 +18,6 @@ import org.junit.jupiter.api.io.TempDir;
 import org.testcontainers.localstack.LocalStackContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.utility.DockerImageName;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
@@ -37,8 +37,7 @@ class S3SnapshotStoreIT {
 
     @Container
     static final LocalStackContainer LOCALSTACK =
-            new LocalStackContainer(DockerImageName.parse("localstack/localstack:3.8"))
-                    .withServices("s3");
+            LocalStackTestImages.s3Container();
 
     static final String BUCKET = "search-snapshots";
 

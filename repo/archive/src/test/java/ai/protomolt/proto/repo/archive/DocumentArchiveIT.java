@@ -74,6 +74,7 @@ import ai.protomolt.proto.repo.archive.v1.UploadRenditionResponse;
 import ai.protomolt.proto.repo.archive.v1.VersionManifest;
 import ai.protomolt.proto.repo.archive.v1.VersionSummary;
 import ai.protomolt.proto.repo.archive.v1.VersioningPolicy;
+import ai.protomolt.proto.repo.blob.s3.LocalStackTestImages;
 import ai.protomolt.proto.repo.v1.Document;
 import ai.protomolt.proto.repo.v1.ParseStatus;
 import ai.protomolt.proto.repo.v1.ParserResult;
@@ -129,7 +130,6 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.localstack.LocalStackContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 /**
  * The archive over v2 documents end to end: archive gRPC calls through
@@ -149,7 +149,7 @@ class DocumentArchiveIT {
 
     @Container
     static final LocalStackContainer LOCALSTACK =
-            new LocalStackContainer(DockerImageName.parse("localstack/localstack:3.8")).withServices("s3");
+            LocalStackTestImages.s3Container();
 
     static V2RepositoryFixture repo;
     static ManagedChannel documentsChannel;

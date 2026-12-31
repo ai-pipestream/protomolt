@@ -28,6 +28,7 @@ import ai.protomolt.proto.registry.StoredSchema;
 import ai.protomolt.proto.registry.service.SchemaRegistryServerConfig;
 import ai.protomolt.proto.repo.accession.external.ExternalPublicationCoordinates;
 import ai.protomolt.proto.repo.accession.external.ExternalPublicationProtoSources;
+import ai.protomolt.proto.repo.blob.s3.LocalStackTestImages;
 import ai.protomolt.proto.repo.container.ledger.LedgerConfig;
 import ai.protomolt.proto.repo.external.v1.ExternalIdentityProof;
 import ai.protomolt.proto.repo.external.v1.ExternalPublicationOutcome;

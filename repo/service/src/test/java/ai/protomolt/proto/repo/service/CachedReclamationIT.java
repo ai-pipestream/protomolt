@@ -2,6 +2,7 @@ package ai.protomolt.proto.repo.service;
 
 import ai.protomolt.proto.repo.blob.redis.RedisTestServers;
 import ai.protomolt.proto.repo.blob.cache.CachingBlobStore;
+import ai.protomolt.proto.repo.blob.s3.LocalStackTestImages;
 import ai.protomolt.proto.repo.blob.spi.*;
 import java.util.Map;
 import java.util.UUID;

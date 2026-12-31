@@ -1,4 +1,4 @@
-package ai.protomolt.proto.repo.service;
+package ai.protomolt.proto.repo.blob.s3;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -18,6 +18,16 @@ class LocalStackTestImagesTest {
 
     private static final String CUSTOM_IMAGE_OVERRIDE =
             "registry.example.internal/localstack-mirror:custom-4";
+
+    @Test
+    void eachSuiteGetsItsOwnContainerWithOneStartupRetry() {
+        try (var first = LocalStackTestImages.s3Container();
+             var second = LocalStackTestImages.s3Container()) {
+            assertThat(first).isNotSameAs(second);
+            assertThat(first.getStartupAttempts()).isEqualTo(2);
+            assertThat(second.getStartupAttempts()).isEqualTo(2);
+        }
+    }
 
     @Test
     void unsetPropertyResolvesDefaultCommunityImage() {

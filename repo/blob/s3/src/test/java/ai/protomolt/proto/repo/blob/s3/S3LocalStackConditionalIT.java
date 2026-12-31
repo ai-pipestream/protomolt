@@ -17,7 +17,6 @@ import org.junit.jupiter.api.Test;
 import org.testcontainers.localstack.LocalStackContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.utility.DockerImageName;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
@@ -28,8 +27,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Conditional-write qualification against LocalStack S3 with bucket versioning
- * ENABLED, on the pinned localstack/localstack:4.14 image:
+ * Conditional writes against the catalog LocalStack S3 image with bucket versioning enabled.
  *
  * <ul>
  *   <li>{@code If-None-Match: *} (write-if-absent): duplicate creates conflict
@@ -39,10 +37,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  *       conflicts without mutating the object, and concurrent matching writes
  *       against one snapshot have exactly one winner.</li>
  * </ul>
- *
- * LocalStack 3.8 (still used by the unconditional S3 ITs) ignores
- * {@code If-Match}, so it cannot qualify matching writes; that is why this
- * suite pins 4.14.
  *
  * Provider selection goes through packaged ServiceLoader discovery, not direct
  * construction. Refused writes never mutate the object, and the provider's
@@ -55,8 +49,7 @@ class S3LocalStackConditionalIT {
 
     @Container
     static final LocalStackContainer LOCALSTACK =
-            new LocalStackContainer(DockerImageName.parse("localstack/localstack:4.14"))
-                    .withServices("s3");
+            LocalStackTestImages.s3Container();
 
     static S3Client client;
     static OpenedBlobStore handle;

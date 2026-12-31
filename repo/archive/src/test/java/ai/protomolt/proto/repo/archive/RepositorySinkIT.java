@@ -23,6 +23,7 @@ import ai.protomolt.proto.repo.archive.v1.ReadRenditionRequest;
 import ai.protomolt.proto.repo.archive.v1.RenditionDescriptor;
 import ai.protomolt.proto.repo.archive.v1.VersionManifest;
 import ai.protomolt.proto.repo.archive.v1.VersioningPolicy;
+import ai.protomolt.proto.repo.blob.s3.LocalStackTestImages;
 import ai.protomolt.proto.repo.sink.v1.ArchiveRenditionSource;
 import ai.protomolt.proto.repo.sink.v1.CancelRepositorySinkJobRequest;
 import ai.protomolt.proto.repo.sink.v1.ConversionSpec;
@@ -117,7 +118,6 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.localstack.LocalStackContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 /**
  * End-to-end integration tests for {@link RepositorySink} and {@link RepositorySinkGrpcService}
@@ -137,7 +137,7 @@ class RepositorySinkIT {
 
     @Container
     static final LocalStackContainer LOCALSTACK =
-            new LocalStackContainer(DockerImageName.parse("localstack/localstack:3.8")).withServices("s3");
+            LocalStackTestImages.s3Container();
 
     private static Descriptor noteV1;
     private static Descriptor noteV2;

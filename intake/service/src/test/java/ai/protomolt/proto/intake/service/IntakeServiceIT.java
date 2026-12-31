@@ -11,6 +11,7 @@ import ai.protomolt.proto.intake.v1.IngestDocumentResponse;
 import ai.protomolt.proto.intake.v1.IntakeServiceGrpc;
 import ai.protomolt.proto.intake.v1.RawPayload;
 import ai.protomolt.proto.repo.accession.V2RepositoryFixture;
+import ai.protomolt.proto.repo.blob.s3.LocalStackTestImages;
 import ai.protomolt.proto.repo.v2.GetDocumentRequest;
 import ai.protomolt.proto.repo.v2.GetDocumentResponse;
 import com.google.protobuf.ByteString;
@@ -27,7 +28,6 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.localstack.LocalStackContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 /**
  * End-to-end integration test of the intake service against a REAL repo-service:
@@ -48,8 +48,7 @@ class IntakeServiceIT {
 
     @Container
     static final LocalStackContainer LOCALSTACK =
-            new LocalStackContainer(DockerImageName.parse("localstack/localstack:3.8"))
-                    .withServices("s3");
+            LocalStackTestImages.s3Container();
 
     static V2RepositoryFixture repo;
     static IntakeServices intake;

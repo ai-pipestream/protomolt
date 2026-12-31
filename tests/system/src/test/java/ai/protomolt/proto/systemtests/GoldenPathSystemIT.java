@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import ai.protomolt.proto.actions.ActionContext;
 import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
+import ai.protomolt.proto.repo.blob.s3.LocalStackTestImages;
 import ai.protomolt.proto.workflow.WorkflowRunner;
 import ai.protomolt.proto.search.chunk.PolicyDerivation;
 import ai.protomolt.proto.search.chunk.SentencePackedChunker;
@@ -116,7 +117,6 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.localstack.LocalStackContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 /**
  * THE golden path, end to end in one JVM (the all-in-one embedding path every
@@ -153,8 +153,7 @@ class GoldenPathSystemIT {
 
     @Container
     static final LocalStackContainer LOCALSTACK =
-            new LocalStackContainer(DockerImageName.parse("localstack/localstack:3.8"))
-                    .withServices("s3");
+            LocalStackTestImages.s3Container();
 
     @TempDir
     static Path work;

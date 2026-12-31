@@ -7,8 +7,6 @@ build,integration  apicurio/apicurio-registry:3.4.1
 integration        confluentinc/cp-schema-registry:8.4.2
 build,integration  docker.redpanda.com/redpandadata/redpanda:v26.3.2
 build              eclipse-temurin:25-jre
-build              localstack/localstack:3.8
-build              localstack/localstack:4.14
 build              localstack/localstack:4.14.0
 build,integration  opensearchproject/opensearch:3.10.1
 build              postgres:19-alpine

@@ -8,7 +8,6 @@ import org.junit.jupiter.api.Test;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.localstack.LocalStackContainer;
-import org.testcontainers.utility.DockerImageName;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
@@ -19,8 +18,7 @@ import static org.assertj.core.api.Assertions.*;
 /** Provisioned namespaces are versioned, so committed objects carry a provider version id. */
 @Testcontainers
 class S3NamespaceProvisionerIT {
-    @Container static final LocalStackContainer S3 = new LocalStackContainer(
-            DockerImageName.parse("localstack/localstack:3.8")).withServices("s3");
+    @Container static final LocalStackContainer S3 = LocalStackTestImages.s3Container();
     static S3Client client;
     static S3NamespaceProvisioner provisioner;
 

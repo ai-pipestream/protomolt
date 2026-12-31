@@ -7,6 +7,7 @@ dependencies {
     testImplementation project(':protomolt-repo-blob-s3')
     testImplementation libs.awssdk.url.connection.client
     testImplementation libs.testcontainers.localstack
+    testImplementation(testFixtures(project(':protomolt-repo-blob-s3'))) { transitive = false }
     testImplementation libs.testcontainers.junit.jupiter
     testRuntimeOnly libs.slf4j.simple
 }

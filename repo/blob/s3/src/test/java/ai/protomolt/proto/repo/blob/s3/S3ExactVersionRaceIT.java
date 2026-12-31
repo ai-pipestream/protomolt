@@ -20,7 +20,6 @@ import org.junit.jupiter.api.Test;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.localstack.LocalStackContainer;
-import org.testcontainers.utility.DockerImageName;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.sync.RequestBody;
@@ -32,7 +31,7 @@ import software.amazon.awssdk.services.s3.model.S3Exception;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Concurrency and failure-injection scenarios against real LocalStack 3.8
+ * Concurrency and failure-injection scenarios against LocalStack S3
  * traffic. The {@link S3RequestRelay} is a real socket relay over real
  * provider traffic: it holds a genuinely in-flight PUT so an exact deletion
  * must spare the version the PUT later creates, and it severs one
@@ -40,8 +39,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @Testcontainers
 class S3ExactVersionRaceIT {
-    @Container static final LocalStackContainer S3 = new LocalStackContainer(
-            DockerImageName.parse("localstack/localstack:3.8")).withServices("s3");
+    @Container static final LocalStackContainer S3 = LocalStackTestImages.s3Container();
     static S3Client client;
     static S3BlobStore store;
     static ai.protomolt.proto.repo.blob.spi.ExactVersionReclaimer reclaimer;
@@ -100,8 +98,7 @@ class S3ExactVersionRaceIT {
     }
 
     /**
-     * Overlapping calls for one immutable target. LocalStack 3.8 (moto) is NOT
-     * qualified for the strict form of this guarantee: moto answers duplicate
+     * Overlapping calls for one immutable target. LocalStack may answer duplicate
      * concurrent versioned deletes with {@code 400 InvalidArgument "Invalid
      * version id specified"} once another caller removed the version, while
      * S3 answers 204 and the second caller converges. This test therefore

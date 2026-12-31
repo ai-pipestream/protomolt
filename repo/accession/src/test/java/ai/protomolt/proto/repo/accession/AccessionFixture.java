@@ -2,6 +2,7 @@ package ai.protomolt.proto.repo.accession;
 
 import ai.protomolt.proto.repo.admission.BuiltinDocumentSchema;
 import ai.protomolt.proto.repo.admission.DocumentSchemaAdmission;
+import ai.protomolt.proto.repo.blob.s3.LocalStackTestImages;
 import ai.protomolt.proto.repo.blob.s3.S3BlobStore;
 import ai.protomolt.proto.repo.catalog.CatalogConfig;
 import ai.protomolt.proto.repo.catalog.PostgresCatalog;
@@ -47,7 +48,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.testcontainers.localstack.LocalStackContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
@@ -61,8 +61,7 @@ import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
  */
 final class AccessionFixture implements AutoCloseable {
     static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
-    static final LocalStackContainer S3 = new LocalStackContainer(DockerImageName.parse("localstack/localstack:3.8"))
-            .withServices("s3");
+    static final LocalStackContainer S3 = LocalStackTestImages.s3Container();
     static final String BUCKET = "repo-v2-slice";
     static final String ISSUER = "test-issuer";
     private static final AtomicInteger DATABASES = new AtomicInteger();

@@ -10,6 +10,7 @@ import ai.protomolt.proto.grpc.profile.v1.ServiceProfile;
 import ai.protomolt.proto.grpc.profile.v1.SourceKind;
 import ai.protomolt.proto.grpc.profile.v1.Transport;
 import ai.protomolt.proto.repo.accession.external.ExternalPublicationCoordinates;
+import ai.protomolt.proto.repo.blob.s3.LocalStackTestImages;
 import ai.protomolt.proto.repo.external.v1.ExternalIdentityProof;
 import ai.protomolt.proto.repo.external.v1.ExternalPublicationServiceGrpc;
 import ai.protomolt.proto.repo.external.v1.ExternalRetentionPolicy;
@@ -48,7 +49,6 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.localstack.LocalStackContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 /**
  * The role-node deployment story at the PLATFORM level: the shipped binary
@@ -73,8 +73,7 @@ class PlatformRoleNodeIT {
 
     @Container
     static final LocalStackContainer LOCALSTACK =
-            new LocalStackContainer(DockerImageName.parse("localstack/localstack:3.8"))
-                    .withServices("s3");
+            LocalStackTestImages.s3Container();
 
     static DocumentPlatform repoNode;
     static DocumentPlatform intakeNode;

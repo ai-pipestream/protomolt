@@ -11,6 +11,7 @@ import ai.protomolt.proto.repo.accession.DocumentReads;
 import ai.protomolt.proto.repo.accession.DocumentSaves;
 import ai.protomolt.proto.repo.accession.DocumentUploads;
 import ai.protomolt.proto.repo.admission.DocumentSchemaAdmission;
+import ai.protomolt.proto.repo.blob.s3.LocalStackTestImages;
 import ai.protomolt.proto.repo.spi.PurgeAuthorization;
 import ai.protomolt.proto.repo.archive.ArchiveBinding;
 import ai.protomolt.proto.repo.archive.DocumentArchive;

@@ -21,6 +21,7 @@ dependencies {
     // The live suite boots its own LocalStack S3 store and REST catalog fixture.
     testImplementation libs.testcontainers.junit.jupiter
     testImplementation libs.testcontainers.localstack
+    testImplementation(testFixtures(project(':protomolt-repo-blob-s3'))) { transitive = false }
     // iceberg-data's format registry insists on the ORC model class even for Parquet reads.
     testRuntimeOnly libs.iceberg.orc
     testRuntimeOnly libs.hadoop.client.runtime

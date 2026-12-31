@@ -1,5 +1,6 @@
 package ai.protomolt.proto.emit.parquet.s3;
 
+import ai.protomolt.proto.repo.blob.s3.LocalStackTestImages;
 import ai.protomolt.proto.sources.CompiledProtos;
 import ai.protomolt.proto.sources.ProtoSourceCompiler;
 import ai.protomolt.proto.sources.ProtoSourceSet;
@@ -18,7 +19,6 @@ import org.junit.jupiter.api.io.TempDir;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.localstack.LocalStackContainer;
-import org.testcontainers.utility.DockerImageName;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.BucketAlreadyExistsException;
 import software.amazon.awssdk.services.s3.model.BucketAlreadyOwnedByYouException;
@@ -41,9 +41,7 @@ class ParquetS3LiveIntegrationTest {
     private static final String BUCKET = "protomolt-parquet";
 
     @Container
-    static final LocalStackContainer S3 = new LocalStackContainer(
-            DockerImageName.parse("localstack/localstack:4.14"))
-            .withServices("s3");
+    static final LocalStackContainer S3 = LocalStackTestImages.s3Container();
 
     private static final String PROTO = """
             syntax = "proto3";
