@@ -166,8 +166,8 @@ export class RegistryApi {
   }
 
   /** GET /subjects/{s}/versions — ascending version numbers. */
-  listVersions(subject: string): Promise<number[]> {
-    return this.json('GET', `/subjects/${enc(subject)}/versions`)
+  listVersions(subject: string, signal?: AbortSignal): Promise<number[]> {
+    return this.json('GET', `/subjects/${enc(subject)}/versions`, undefined, signal)
   }
 
   /** Read the stored snapshot for the version on screen, including a measured zero. */
@@ -293,9 +293,10 @@ export class RegistryApi {
 
   // -------- plumbing
 
-  private async json<T>(method: string, path: string, body?: unknown): Promise<T> {
+  private async json<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
     const res = await this.fetchFn(`${this.base}${path}`, {
       method,
+      ...(signal ? { signal } : {}),
       ...(body === undefined ? {} : { headers: JSON_HEADERS, body: JSON.stringify(body) }),
     })
     if (!res.ok) throw await toRegistryError(res)

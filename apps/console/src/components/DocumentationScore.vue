@@ -1,19 +1,16 @@
 <template>
   <div class="text-body-2 py-2" aria-live="polite">
-    <span v-if="!compact" class="font-weight-medium">Documentation at registration · </span>
+    <span class="font-weight-medium">Documentation at registration · </span>
     <span v-if="loading" class="text-medium-emphasis">Loading score…</span>
     <template v-else-if="error">
       <span class="text-error">Score unavailable</span>
       <v-btn size="small" variant="text" @click.stop="retry++">Retry</v-btn>
-      <div v-if="!compact" class="text-caption">{{ error }}</div>
+      <div class="text-caption">{{ error }}</div>
     </template>
     <span v-else-if="!score" class="text-medium-emphasis">No score recorded</span>
     <template v-else>
       <strong>{{ score.total }}/100</strong>
-      <div v-if="compact" class="text-caption text-medium-emphasis">
-        Coverage {{ score.coveragePoints }}/60 · Metadata {{ score.metadataPoints }}/30 · Reuse {{ score.reusePoints }}/10
-      </div>
-      <div v-else class="d-flex flex-wrap ga-4 mt-2 mb-2">
+      <div class="d-flex flex-wrap ga-4 mt-2 mb-2">
         <div>
           <div>Coverage {{ score.coveragePoints }}/60</div>
           <div class="text-caption">{{ score.documented }} of {{ score.eligible }} declarations described</div>
@@ -42,7 +39,7 @@ import { ref, shallowRef, watch } from 'vue'
 import { errorMessage, registryApi } from '../services/api'
 import type { DocumentationBreakdown } from '../gen/ai/protomolt/proto/schema/registry/v1/documentation_score_pb'
 
-const props = defineProps<{ subject: string; version: number; compact?: boolean }>()
+const props = defineProps<{ subject: string; version: number }>()
 const score = shallowRef<DocumentationBreakdown>()
 const loading = ref(false)
 const error = ref('')
