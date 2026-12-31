@@ -15,6 +15,7 @@ import com.google.protobuf.ExtensionRegistry;
 import com.google.protobuf.GeneratedMessage.GeneratedExtension;
 import com.google.protobuf.Message;
 import com.google.protobuf.Parser;
+import com.google.protobuf.UnknownFieldSet;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -624,7 +625,12 @@ public final class DescriptorMetadata {
         M resolved = options;
         if (!resolved.hasField(extension.getDescriptor())
                 && resolved.getUnknownFields().hasField(extension.getNumber())) {
-            resolved = reparse(resolved.toByteString(), parser);
+            // Other option numbers may mean something different in the submitted schema.
+            int number = extension.getNumber();
+            var selected = UnknownFieldSet.newBuilder()
+                    .addField(number, resolved.getUnknownFields().getField(number))
+                    .build();
+            resolved = reparse(selected.toByteString(), parser);
         }
         if (!resolved.hasField(extension.getDescriptor())) {
             return Optional.empty();

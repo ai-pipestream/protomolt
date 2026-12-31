@@ -4,6 +4,7 @@ import ai.protomolt.proto.meta.DescriptorMetadata;
 import ai.protomolt.proto.meta.DocumentationCoverage;
 import ai.protomolt.proto.meta.DocumentationProto;
 import ai.protomolt.proto.meta.FileMeta;
+import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
 
@@ -62,7 +63,30 @@ public record DocumentationScore(int documented, int eligible, boolean owner,
         return visible.contains(field.getFile().getName()) && field.getNumber() == option.getNumber()
                 && field.getContainingType().getFullName().equals(option.getContainingType().getFullName())
                 && !field.isRepeated() && field.getType() == option.getType()
-                && field.getMessageType().getFullName().equals(option.getMessageType().getFullName());
+                && matchesMetadata(field.getMessageType(), option.getMessageType());
+    }
+
+    // The four generated metadata types contain strings and string maps. Check the map entry
+    // fields too, since decoding the option reads the whole payload even for a single description.
+    private static boolean matchesMetadata(Descriptor actual, Descriptor expected) {
+        if (!actual.getFullName().equals(expected.getFullName())) {
+            return false;
+        }
+        for (var member : expected.getFields()) {
+            var candidate = actual.findFieldByNumber(member.getNumber());
+            if (candidate == null || !candidate.getName().equals(member.getName())
+                    || candidate.getType() != member.getType()
+                    || candidate.isRepeated() != member.isRepeated()
+                    || candidate.isRequired() != member.isRequired()
+                    || candidate.getContainingOneof() != null
+                    || candidate.isMapField() != member.isMapField()) {
+                return false;
+            }
+            if (member.isMapField() && !matchesMetadata(candidate.getMessageType(), member.getMessageType())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Up to 60 points for descriptions, rounded down. */

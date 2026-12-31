@@ -1,11 +1,15 @@
 package ai.protomolt.proto.meta;
 
 import ai.protomolt.proto.meta.testdata.Catalog;
+import com.google.protobuf.ByteString;
 import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
 import com.google.protobuf.Descriptors.FileDescriptor;
+import com.google.protobuf.InvalidProtocolBufferException;
+import com.google.protobuf.UnknownFieldSet;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class DocumentationCoverageTest {
     @Test
@@ -34,6 +38,24 @@ class DocumentationCoverageTest {
         assertThat(coverage).isEqualTo(new DocumentationCoverage(2, 1, 3, 1, 4, 2));
         assertThat(coverage.total()).isEqualTo(9);
         assertThat(coverage.documented()).isEqualTo(4);
+    }
+
+    @Test
+    void mergesEveryOccurrenceOfTheRequestedOptionAndOnlyDecodesThatOption() throws Exception {
+        int number = DocumentationProto.file.getNumber();
+        var options = UnknownFieldSet.newBuilder()
+                .mergeLengthDelimitedField(number, FileMeta.newBuilder().setOwner("team").build().toByteString())
+                .mergeLengthDelimitedField(number, FileMeta.newBuilder().setLicense("MIT").build().toByteString())
+                .mergeLengthDelimitedField(StabilityProto.fileStability.getNumber(), ByteString.copyFromUtf8("x"))
+                .build();
+        var proto = FileDescriptorProto.newBuilder().setName("mixed.proto");
+        proto.getOptionsBuilder().setUnknownFields(options);
+        var file = FileDescriptor.buildFrom(proto.build(), new FileDescriptor[0]);
+        assertThat(DescriptorMetadata.file(file))
+                .contains(FileMeta.newBuilder().setOwner("team").setLicense("MIT").build());
+        assertThatThrownBy(() -> DescriptorMetadata.fileStabilityOption(file))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasCauseInstanceOf(InvalidProtocolBufferException.class);
     }
 
     @Test

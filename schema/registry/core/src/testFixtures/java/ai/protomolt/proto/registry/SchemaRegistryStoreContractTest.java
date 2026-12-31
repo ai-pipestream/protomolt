@@ -121,11 +121,51 @@ public abstract class SchemaRegistryStoreContractTest {
         assertThat(expected.total()).isEqualTo(56);
         assertThat(store.byGlobalId(text.globalId()).orElseThrow()).isEqualTo(text);
 
+        assertBinaryScore(store, text);
+    }
+
+    @Test
+    protected void mixedFileOptionsKeepUnrelatedExtensionPayloadsOpaque() throws Exception {
+        var store = store();
+        String docs = "ai/protomolt/proto/meta/v1/documentation.proto";
+        try (var source = getClass().getResourceAsStream("/" + docs)) {
+            assertThat(source).isNotNull();
+            store.register(docs, new String(source.readAllBytes(), StandardCharsets.UTF_8), List.of());
+        }
+        var text = store.register("mixed.proto", """
+                syntax = "proto3";
+                package other;
+                import "google/protobuf/descriptor.proto";
+                import "ai/protomolt/proto/meta/v1/documentation.proto";
+                extend google.protobuf.FileOptions { string label = 59100493; }
+                option (other.label) = "x";
+                option (ai.protomolt.proto.meta.v1.file).owner = "search";
+                """, List.of(new SchemaReference(docs, docs, 1)));
+        assertThat(text.documentationScore()).contains(new DocumentationScore(0, 0, true, false, false, 0));
+        assertBinaryScore(store, text);
+    }
+
+    @Test
+    protected void sameNamedExtensionWithDifferentFieldsHasNoDocumentationCredit() throws Exception {
+        var store = store();
+        var text = store.register("foreign.proto", """
+                syntax = "proto3";
+                package ai.protomolt.proto.meta.v1;
+                import "google/protobuf/descriptor.proto";
+                message FileMeta { string unrelated = 1; }
+                extend google.protobuf.FileOptions { FileMeta file = 59100563; }
+                option (ai.protomolt.proto.meta.v1.file).unrelated = "x";
+                """, List.of());
+        assertThat(text.documentationScore()).contains(new DocumentationScore(0, 2, false, false, false, 0));
+        assertBinaryScore(store, text);
+    }
+
+    private static void assertBinaryScore(SchemaRegistryStore store, StoredSchema text) throws Exception {
         var sources = StoredSchemaSources.resolve(store, text);
         var bytes = new ProtoSourceCompiler().compile(sources.sources()).descriptorSet().toByteString();
-        var request = new DescriptorRegistrationRequest("bundle", bytes, "item.proto", "doc-test");
+        var request = new DescriptorRegistrationRequest("bundle", bytes, sources.rootPath(), "doc-test");
         var binary = store.registerDescriptorSet(request);
-        assertThat(binary.schema().documentationScore()).contains(expected);
+        assertThat(binary.schema().documentationScore()).isEqualTo(text.documentationScore());
         assertThat(store.registerDescriptorSet(request).schema()).isEqualTo(binary.schema());
         assertThat(store.versionDescriptorSet("bundle", 1)).contains(bytes);
     }
