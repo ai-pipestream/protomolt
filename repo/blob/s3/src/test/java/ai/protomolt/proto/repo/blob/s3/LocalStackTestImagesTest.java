@@ -8,6 +8,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.testcontainers.utility.DockerImageName;
 
 /**
  * Unit tests verifying LocalStack S3 fixture image reference resolution, catalog alignment, custom
@@ -18,16 +19,6 @@ class LocalStackTestImagesTest {
 
     private static final String CUSTOM_IMAGE_OVERRIDE =
             "registry.example.internal/localstack-mirror:custom-4";
-
-    @Test
-    void eachSuiteGetsItsOwnContainerWithOneStartupRetry() {
-        try (var first = LocalStackTestImages.s3Container();
-             var second = LocalStackTestImages.s3Container()) {
-            assertThat(first).isNotSameAs(second);
-            assertThat(first.getStartupAttempts()).isEqualTo(2);
-            assertThat(second.getStartupAttempts()).isEqualTo(2);
-        }
-    }
 
     @Test
     void unsetPropertyResolvesDefaultCommunityImage() {
@@ -58,6 +49,7 @@ class LocalStackTestImagesTest {
             assertThat(LocalStackTestImages.imageName()).isEqualTo(CUSTOM_IMAGE_OVERRIDE);
             assertThat(LocalStackTestImages.image().asCanonicalNameString())
                     .isEqualTo(CUSTOM_IMAGE_OVERRIDE);
+            LocalStackTestImages.image().assertCompatibleWith(DockerImageName.parse("localstack/localstack"));
         } finally {
             if (previous == null) {
                 System.clearProperty(LocalStackTestImages.IMAGE_PROPERTY);

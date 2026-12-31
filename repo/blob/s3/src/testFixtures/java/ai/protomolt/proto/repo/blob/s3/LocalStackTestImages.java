@@ -64,7 +64,8 @@ public final class LocalStackTestImages {
      * @throws IllegalArgumentException if {@link #IMAGE_PROPERTY} is set to an empty or blank value
      */
     static DockerImageName image() {
-        return DockerImageName.parse(imageName());
+        // The explicit image property can point to a mirror under another repository name.
+        return DockerImageName.parse(imageName()).asCompatibleSubstituteFor("localstack/localstack");
     }
 
     /**
